@@ -1,0 +1,167 @@
+# Voice-enabled actions only (loaded into the hot-path index).
+# voice: true is implied for every row in this file.
+#
+# kind: hypr | exec | wtype | ydotool | notify | status | type_prefix
+# args may contain $n when number_slot: true
+
+actions:
+  - id: voice_status
+    kind: status
+    require_verb: false
+    require_noun: true
+    notify: "Checking voice status"
+
+  - id: lock_screen
+    kind: exec
+    args: ["omarchy", "system", "lock"]
+    wait: true
+    require_verb: true
+    require_noun: true
+    notify: "Locking screen"
+
+  - id: night_light
+    kind: exec
+    args: ["omarchy", "toggle", "nightlight"]
+    wait: true
+    require_verb: false
+    require_noun: true
+    notify: "Toggling night light"
+
+  - id: power_menu
+    kind: exec
+    args: ["omarchy-menu", "toggle", "system"]
+    require_verb: true
+    require_noun: true
+    notify: "Opening power menu"
+
+  - id: open_cursor
+    kind: exec
+    args: ["uwsm-app", "--", "cursor"]
+    require_verb: true
+    require_noun: true
+    notify: "Opening Cursor"
+
+  - id: open_chatgpt
+    kind: exec
+    args: ["omarchy-launch-or-focus-webapp", "ChatGPT", "https://chatgpt.com"]
+    require_verb: true
+    require_noun: true
+    notify: "Opening ChatGPT"
+
+  - id: open_ollama_webui
+    kind: exec
+    args: ["open-ollama-webui"]
+    require_verb: true
+    require_noun: true
+    notify: "Opening Ollama WebUI"
+
+  - id: open_terminal
+    kind: exec
+    args: ["omarchy", "launch", "terminal"]
+    require_verb: true
+    require_noun: true
+    notify: "Opening terminal"
+
+  - id: open_browser
+    kind: exec
+    args: ["omarchy", "launch", "browser"]
+    require_verb: true
+    require_noun: true
+    notify: "Opening browser"
+
+  - id: open_files
+    kind: exec
+    args: ["omarchy", "launch", "nautilus"]
+    require_verb: true
+    require_noun: true
+    notify: "Opening files"
+
+  - id: close_window
+    kind: hypr
+    args: ["killactive"]
+    require_verb: true
+    require_noun: true
+    notify: "Closing focused window"
+
+  - id: fullscreen
+    kind: hypr
+    args: ["fullscreen"]
+    require_verb: false
+    require_noun: true
+    notify: "Fullscreen"
+
+  - id: new_workspace
+    kind: hypr
+    args: ["workspace", "empty"]
+    require_verb: true
+    require_noun: true
+    notify: "Opening empty workspace"
+
+  - id: workspace_n
+    kind: hypr
+    args: ["workspace", "$n"]
+    number_slot: true
+    require_verb: false
+    require_noun: true
+    notify: "Switching workspace"
+
+  - id: move_left
+    kind: hypr
+    args: ["movewindow", "l"]
+    require_verb: true
+    require_noun: true
+    notify: "Move left"
+
+  - id: move_right
+    kind: hypr
+    args: ["movewindow", "r"]
+    require_verb: true
+    require_noun: true
+    notify: "Move right"
+
+  - id: scroll_down
+    kind: ydotool
+    args: ["mousemove", "-w", "5"]
+    require_verb: true
+    require_noun: true
+    notify: "Scroll down"
+
+  - id: scroll_up
+    kind: ydotool
+    args: ["mousemove", "-w", "-5"]
+    require_verb: true
+    require_noun: true
+    notify: "Scroll up"
+
+  - id: click
+    kind: ydotool
+    args: ["click", "0xC0"]
+    require_verb: true
+    require_noun: false
+    notify: "Click"
+
+  - id: copy
+    kind: wtype
+    keys: ["ctrl+c"]
+    require_verb: true
+    require_noun: false
+    notify: "Copy"
+
+  - id: paste
+    kind: wtype
+    keys: ["ctrl+v"]
+    require_verb: true
+    require_noun: false
+    notify: "Paste"
+
+  - id: type_text
+    kind: type_prefix
+    require_verb: true
+    require_noun: false
+    notify: "Typing"
+
+  - id: stop
+    kind: notify
+    require_verb: true
+    require_noun: false
+    notify: "Stopped"

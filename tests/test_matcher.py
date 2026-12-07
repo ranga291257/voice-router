@@ -1,4 +1,4 @@
-"""Matcher regression tests — adversarial cases from real transcripts + review."""
+"""Matcher regression tests — catalog + lexicon inverted index."""
 
 from __future__ import annotations
 
@@ -6,19 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from voice_router.matcher import load_commands, match_command, should_auto_run
+from voice_router.matcher import load_catalog, match_command, should_auto_run
 
 ROOT = Path(__file__).resolve().parents[1]
-COMMANDS = load_commands(ROOT / "commands.yaml")
-
-
-def _id(text: str) -> str | None:
-    m = match_command(text, COMMANDS)
-    return None if m is None else m.command.id
+CATALOG = load_catalog(ROOT / "catalog")
 
 
 def _match(text: str):
-    return match_command(text, COMMANDS)
+    return match_command(text, CATALOG)
 
 
 @pytest.mark.parametrize(
@@ -37,9 +32,26 @@ def _match(text: str):
         ("Can you open a new workspace?", "new_workspace"),
         ("Open file manager.", "open_files"),
         ("night light", "night_light"),
+        ("toggle night light", "night_light"),
+        ("nite light", "night_light"),
+        ("toggle nite light", "night_light"),
+        ("Double night light.", "night_light"),
         ("bring up terminal", "open_terminal"),
         ("scroll up", "scroll_up"),
         ("never mind", "stop"),
+        ("open shell", "open_terminal"),
+        ("copy that", "copy"),
+        ("command line", "open_terminal"),
+        ("open ollama", "open_ollama_webui"),
+        ("open ollama webui", "open_ollama_webui"),
+        ("open ollama web ui", "open_ollama_webui"),
+        ("open ollama ui", "open_ollama_webui"),
+        ("ollamawebui", "open_ollama_webui"),
+        ("ollama webui", "open_ollama_webui"),
+        ("ollama ui", "open_ollama_webui"),
+        ("start ollama", "open_ollama_webui"),
+        ("launch ollama", "open_ollama_webui"),
+        ("open webui", "open_ollama_webui"),
     ],
 )
 def test_happy_paths(text: str, expected: str) -> None:
@@ -91,14 +103,6 @@ def test_workspace_resolves_number() -> None:
     assert m.resolved_args == ("workspace", "3")
 
 
-def test_copy_short_phrase() -> None:
-    m = _match("copy that")
-    assert m is not None
-    assert m.command.id == "copy"
-
-
-def test_open_shell_is_terminal() -> None:
-    m = _match("open shell")
-    assert m is not None
-    assert m.command.id == "open_terminal"
-    assert should_auto_run(m)
+def test_catalog_loads_voice_actions_only() -> None:
+    assert "open_terminal" in CATALOG.actions
+    assert CATALOG.lexicon["terminal"].role == "noun"

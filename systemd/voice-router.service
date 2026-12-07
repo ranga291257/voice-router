@@ -10,7 +10,7 @@ ExecStart=/usr/bin/python3 -m voice_router watch
 WorkingDirectory=/home/ranga-seshadri/Projects/voice-router
 Environment=PYTHONPATH=/home/ranga-seshadri/Projects/voice-router
 Environment=VOICE_ROUTER_TRANSCRIPT=%h/.local/state/voice-router/transcripts.log
-Environment=VOICE_ROUTER_COMMANDS=/home/ranga-seshadri/Projects/voice-router/commands.yaml
+Environment=VOICE_ROUTER_CATALOG=/home/ranga-seshadri/Projects/voice-router/catalog
 Environment=YDOTOOL_SOCKET=%t/.ydotool_socket
 Restart=on-failure
 RestartSec=3

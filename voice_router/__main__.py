@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from .matcher import load_commands
+from .matcher import load_catalog
 from .watch import route_text, watch_file
 
 DEFAULT_STATE = Path(
@@ -23,10 +23,11 @@ DEFAULT_TRANSCRIPT = Path(
         str(DEFAULT_STATE / "transcripts.log"),
     )
 )
-DEFAULT_COMMANDS = Path(
+_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_CATALOG = Path(
     os.environ.get(
-        "VOICE_ROUTER_COMMANDS",
-        str(Path(__file__).resolve().parent.parent / "commands.yaml"),
+        "VOICE_ROUTER_CATALOG",
+        os.environ.get("VOICE_ROUTER_COMMANDS", str(_ROOT / "catalog")),
     )
 )
 
@@ -47,10 +48,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "-c",
-        "--commands",
+        "--catalog",
         type=Path,
-        default=DEFAULT_COMMANDS,
-        help="path to commands.yaml",
+        default=DEFAULT_CATALOG,
+        help="path to catalog/ directory (actions.yaml + lexicon.yaml)",
     )
     parser.add_argument(
         "-v",
@@ -77,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
         help="F8 mode: do not fall back to dictation",
     )
 
-    sub.add_parser("list", help="list allowlisted intents")
+    sub.add_parser("list", help="list allowlisted actions")
     sub.add_parser("status", help="check voxtype + voice-router services")
 
     args = parser.parse_args(argv)
@@ -88,26 +89,25 @@ def main(argv: list[str] | None = None) -> int:
 
         return voice_status()
 
-    if not args.commands.is_file():
-        logging.error("commands file not found: %s", args.commands)
+    catalog_path = args.catalog
+    try:
+        catalog = load_catalog(catalog_path)
+    except FileNotFoundError as exc:
+        logging.error("%s", exc)
         return 1
-    commands = load_commands(args.commands)
 
     if args.cmd == "list":
-        for cmd in commands:
-            label = cmd.id or (cmd.phrases[0] if cmd.phrases else cmd.action)
-            verbs = ", ".join(cmd.verbs) or "-"
-            objects = ", ".join(cmd.objects) or "-"
-            slot = " number" if cmd.number_slot else ""
-            print(f"{label:18} verbs=[{verbs}] objects=[{objects}]{slot} → {cmd.action}")
+        for action in catalog.action_list():
+            slot = " number" if action.number_slot else ""
+            print(f"{action.id:18} kind={action.action}{slot} → {action.notify or '-'}")
         return 0
 
     if args.cmd == "once":
         text = args.text if args.text is not None else sys.stdin.read()
-        return route_text(text, commands, command_only=args.command_only)
+        return route_text(text, catalog, command_only=args.command_only)
 
     if args.cmd == "watch":
-        watch_file(args.file, commands)
+        watch_file(args.file, catalog)
         return 0
 
     parser.error(f"unknown command {args.cmd}")

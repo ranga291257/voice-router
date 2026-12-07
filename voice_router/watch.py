@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .actions import dictate, notify, run_match
 from .matcher import (
-    Command,
+    Catalog,
     MatchResult,
     find_command_by_id,
     match_command,
@@ -28,7 +28,7 @@ def _label(result: MatchResult) -> str:
     return result.command.notify or result.phrase or result.command.action
 
 
-def _handle_pending(text: str, commands: list[Command]) -> int | None:
+def _handle_pending(text: str, catalog: Catalog) -> int | None:
     path = _pending_path()
     if not path.exists():
         return None
@@ -57,7 +57,7 @@ def _handle_pending(text: str, commands: list[Command]) -> int | None:
 
     path.unlink(missing_ok=True)
 
-    cmd = find_command_by_id(commands, cmd_id) if cmd_id else None
+    cmd = find_command_by_id(catalog, cmd_id) if cmd_id else None
     if cmd is None:
         notify("Pending command was not found", voice=True)
         return 0
@@ -91,7 +91,7 @@ def _ask_confirmation(result: MatchResult) -> int:
     return 0
 
 
-def route_text(text: str, commands: list[Command], *, command_only: bool = False) -> int:
+def route_text(text: str, catalog: Catalog, *, command_only: bool = False) -> int:
     text = text.strip()
     if not text:
         notify("Heard nothing — try again, speak a bit louder/closer")
@@ -99,11 +99,11 @@ def route_text(text: str, commands: list[Command], *, command_only: bool = False
 
     notify(f"Heard: {text}")
 
-    pending = _handle_pending(text, commands)
+    pending = _handle_pending(text, catalog)
     if pending is not None:
         return pending
 
-    matched = match_command(text, commands)
+    matched = match_command(text, catalog)
     if matched is None:
         if command_only:
             notify(
@@ -127,7 +127,7 @@ def route_text(text: str, commands: list[Command], *, command_only: bool = False
     if command_only and not should_auto_run(matched):
         log.info(
             "confirm %s kind=%s score=%.2f (%s)",
-            matched.command.id or matched.command.action,
+            matched.command.id,
             matched.kind,
             matched.score,
             label,
@@ -136,7 +136,7 @@ def route_text(text: str, commands: list[Command], *, command_only: bool = False
 
     log.info(
         "matched %s kind=%s score=%.2f (%s)",
-        matched.command.id or matched.command.action,
+        matched.command.id,
         matched.kind,
         matched.score,
         label,
@@ -144,11 +144,11 @@ def route_text(text: str, commands: list[Command], *, command_only: bool = False
     return run_match(matched)
 
 
-def process_line(line: str, commands: list[Command], *, command_only: bool = False) -> int:
-    return route_text(line, commands, command_only=command_only)
+def process_line(line: str, catalog: Catalog, *, command_only: bool = False) -> int:
+    return route_text(line, catalog, command_only=command_only)
 
 
-def watch_file(path: Path, commands: list[Command], *, poll_s: float = 0.25) -> None:
+def watch_file(path: Path, catalog: Catalog, *, poll_s: float = 0.25) -> None:
     """Tail-follow path; process each newly appended non-empty line."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
@@ -179,7 +179,7 @@ def watch_file(path: Path, commands: list[Command], *, poll_s: float = 0.25) -> 
                 if line:
                     command_only = command_marker.exists()
                     try:
-                        process_line(line, commands, command_only=command_only)
+                        process_line(line, catalog, command_only=command_only)
                     except Exception:
                         log.exception("failed routing line: %r", line)
                     finally:

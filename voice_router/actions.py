@@ -151,12 +151,12 @@ def ydotool(args: Sequence[str]) -> int:
     return _run(["ydotool", *args], timeout=5.0)
 
 
-def exec_argv(args: Sequence[str]) -> int:
+def exec_argv(args: Sequence[str], *, wait: bool = False) -> int:
     if not args:
         log.error("empty exec")
         return 1
-    # Launch apps without waiting (omarchy launch / browsers stay running)
-    return _run(args, wait=False)
+    # Default: fire-and-forget for app launches. wait=True for toggles/locks.
+    return _run(args, wait=wait)
 
 
 def run_match(result: MatchResult) -> int:
@@ -171,7 +171,7 @@ def run_match(result: MatchResult) -> int:
     if cmd.action == "hypr":
         return hypr_dispatch(args)
     if cmd.action == "exec":
-        return exec_argv(args)
+        return exec_argv(args, wait=cmd.wait)
     if cmd.action == "ydotool":
         return ydotool(args)
     if cmd.action == "wtype":

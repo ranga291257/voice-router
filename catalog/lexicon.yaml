@@ -1,0 +1,382 @@
+# Lexicon: probable words → action ids (inverted index at load).
+# role: verb | noun | extra | negation | filler | alias
+# Multi-word entries (e.g. "night light") are matched as phrases first.
+
+lexicon:
+  # --- negation / filler (no actions) ---
+  - word: dont
+    role: negation
+  - word: not
+    role: negation
+  - word: never
+    role: negation
+  - word: unlock
+    role: negation
+  - word: without
+    role: negation
+
+  - word: please
+    role: filler
+  - word: can
+    role: filler
+  - word: could
+    role: filler
+  - word: would
+    role: filler
+  - word: want
+    role: filler
+  - word: need
+    role: filler
+  - word: just
+    role: filler
+  - word: like
+    role: filler
+
+  # --- shared open verbs ---
+  - word: open
+    role: verb
+    actions: [open_terminal, open_browser, open_files, open_cursor, open_chatgpt, open_ollama_webui, power_menu, new_workspace]
+  - word: launch
+    role: verb
+    actions: [open_terminal, open_browser, open_files, open_cursor, open_chatgpt, open_ollama_webui, power_menu]
+  - word: start
+    role: verb
+    actions: [open_terminal, open_browser, open_files, open_cursor, open_chatgpt, open_ollama_webui, new_workspace]
+  - word: bring
+    role: verb
+    actions: [open_terminal, open_browser, open_files, open_cursor, open_chatgpt, open_ollama_webui]
+  - word: show
+    role: verb
+    actions: [open_terminal, open_browser, open_files, open_cursor, open_chatgpt, open_ollama_webui, power_menu]
+
+  # --- nouns: apps / targets ---
+  - word: terminal
+    role: noun
+    actions: [open_terminal, close_window]
+  - word: shell
+    role: noun
+    actions: [open_terminal]
+  - word: console
+    role: noun
+    actions: [open_terminal]
+  - word: command line
+    role: alias
+    actions: [open_terminal]
+
+  - word: browser
+    role: noun
+    actions: [open_browser, close_window]
+  - word: chrome
+    role: noun
+    actions: [open_browser]
+  - word: chromium
+    role: noun
+    actions: [open_browser]
+
+  - word: files
+    role: noun
+    actions: [open_files]
+  - word: file manager
+    role: noun
+    actions: [open_files]
+  - word: nautilus
+    role: noun
+    actions: [open_files]
+  - word: finder
+    role: noun
+    actions: [open_files]
+  - word: manager
+    role: extra
+    actions: [open_files]
+
+  - word: cursor
+    role: noun
+    actions: [open_cursor]
+
+  - word: chatgpt
+    role: noun
+    actions: [open_chatgpt]
+  - word: chat gpt
+    role: noun
+    actions: [open_chatgpt]
+  - word: gpt
+    role: noun
+    actions: [open_chatgpt]
+
+  - word: ollama
+    role: noun
+    actions: [open_ollama_webui]
+  - word: ollama webui
+    role: noun
+    actions: [open_ollama_webui]
+  - word: ollama web ui
+    role: noun
+    actions: [open_ollama_webui]
+  - word: ollama ui
+    role: noun
+    actions: [open_ollama_webui]
+  - word: ollamawebui
+    role: noun
+    actions: [open_ollama_webui]
+  - word: ollamaui
+    role: noun
+    actions: [open_ollama_webui]
+  - word: webui
+    role: noun
+    actions: [open_ollama_webui]
+  - word: web ui
+    role: noun
+    actions: [open_ollama_webui]
+  - word: open webui
+    role: alias
+    actions: [open_ollama_webui]
+
+  - word: power menu
+    role: noun
+    actions: [power_menu]
+
+  # --- lock / night / voice ---
+  - word: lock
+    role: verb
+    actions: [lock_screen]
+  - word: secure
+    role: verb
+    actions: [lock_screen]
+  - word: screen
+    role: noun
+    actions: [lock_screen]
+  - word: computer
+    role: noun
+    actions: [lock_screen]
+  - word: desktop
+    role: noun
+    actions: [lock_screen]
+
+  - word: night light
+    role: noun
+    actions: [night_light]
+  - word: nite light
+    role: noun
+    actions: [night_light]
+  - word: nightlight
+    role: noun
+    actions: [night_light]
+  - word: night lite
+    role: noun
+    actions: [night_light]
+  - word: nightlite
+    role: noun
+    actions: [night_light]
+  - word: blue light
+    role: noun
+    actions: [night_light]
+  - word: eye comfort
+    role: noun
+    actions: [night_light]
+  - word: toggle
+    role: verb
+    actions: [night_light, fullscreen]
+  - word: double
+    role: verb
+    actions: [night_light]
+  - word: turn
+    role: verb
+    actions: [night_light]
+  - word: enable
+    role: verb
+    actions: [night_light]
+  - word: disable
+    role: verb
+    actions: [night_light]
+
+  - word: check
+    role: verb
+    actions: [voice_status]
+  - word: voice
+    role: noun
+    actions: [voice_status]
+  - word: status
+    role: extra
+    actions: [voice_status]
+  - word: working
+    role: extra
+    actions: [voice_status]
+  - word: program
+    role: extra
+    actions: [voice_status]
+
+  # --- window / close ---
+  - word: close
+    role: verb
+    actions: [close_window]
+  - word: kill
+    role: verb
+    actions: [close_window]
+  - word: quit
+    role: verb
+    actions: [close_window]
+  - word: window
+    role: noun
+    actions: [close_window]
+  - word: app
+    role: noun
+    actions: [close_window]
+  - word: application
+    role: noun
+    actions: [close_window]
+  - word: all
+    role: extra
+    actions: [close_window]
+
+  - word: maximize
+    role: noun
+    actions: [fullscreen]
+  - word: fullscreen
+    role: noun
+    actions: [fullscreen]
+
+  # --- workspace ---
+  - word: workspace
+    role: noun
+    actions: [workspace_n, new_workspace]
+  - word: space
+    role: noun
+    actions: [workspace_n]
+  - word: go
+    role: verb
+    actions: [workspace_n]
+  - word: switch
+    role: verb
+    actions: [workspace_n]
+  - word: move
+    role: verb
+    actions: [workspace_n, move_left, move_right]
+  - word: create
+    role: verb
+    actions: [new_workspace]
+  - word: make
+    role: verb
+    actions: [new_workspace]
+  - word: new
+    role: verb
+    actions: [new_workspace, open_terminal, open_browser]
+  - word: empty
+    role: extra
+    actions: [new_workspace]
+  - word: next
+    role: extra
+    actions: [new_workspace]
+
+  - word: left
+    role: noun
+    actions: [move_left]
+  - word: right
+    role: noun
+    actions: [move_right]
+
+  # --- scroll / click / clipboard ---
+  - word: scroll
+    role: verb
+    actions: [scroll_up, scroll_down]
+  - word: up
+    role: noun
+    actions: [scroll_up]
+  - word: down
+    role: noun
+    actions: [scroll_down]
+  - word: page
+    role: extra
+    actions: [scroll_up, scroll_down]
+
+  - word: click
+    role: verb
+    actions: [click]
+
+  - word: copy
+    role: verb
+    actions: [copy]
+  - word: paste
+    role: verb
+    actions: [paste]
+
+  - word: type
+    role: verb
+    actions: [type_text]
+
+  - word: stop
+    role: verb
+    actions: [stop]
+  - word: cancel
+    role: verb
+    actions: [stop]
+  - word: nevermind
+    role: alias
+    actions: [stop]
+  - word: never mind
+    role: alias
+    actions: [stop]
+
+  # Exact multi-word aliases (optional fast hits)
+  - word: bring up the web
+    role: alias
+    actions: [open_browser]
+  - word: web browser
+    role: alias
+    actions: [open_browser]
+  - word: open ollama
+    role: alias
+    actions: [open_ollama_webui]
+  - word: start ollama
+    role: alias
+    actions: [open_ollama_webui]
+  - word: open ollama webui
+    role: alias
+    actions: [open_ollama_webui]
+  - word: open ollama ui
+    role: alias
+    actions: [open_ollama_webui]
+  - word: launch ollama
+    role: alias
+    actions: [open_ollama_webui]
+  - word: ollama webui
+    role: alias
+    actions: [open_ollama_webui]
+  - word: ollama web ui
+    role: alias
+    actions: [open_ollama_webui]
+  - word: ollama ui
+    role: alias
+    actions: [open_ollama_webui]
+  - word: ollamawebui
+    role: alias
+    actions: [open_ollama_webui]
+  - word: ollamaui
+    role: alias
+    actions: [open_ollama_webui]
+  - word: find manager
+    role: alias
+    actions: [open_files]
+  - word: is voice working
+    role: alias
+    actions: [voice_status]
+  - word: voice status
+    role: alias
+    actions: [voice_status]
+  - word: check voice
+    role: alias
+    actions: [voice_status]
+  - word: make screen locked
+    role: alias
+    actions: [lock_screen]
+  - word: todelight night
+    role: alias
+    actions: [night_light]
+  - word: toggle nite light
+    role: alias
+    actions: [night_light]
+  - word: double night light
+    role: alias
+    actions: [night_light]
+  - word: double light light
+    role: alias
+    actions: [night_light]

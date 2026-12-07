@@ -1,9 +1,9 @@
-"""Normalize transcripts and match allowlisted voice commands by keywords."""
+"""Catalog + lexicon matcher: in-memory inverted index (hot path = dict lookup)."""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -35,8 +35,17 @@ _CONTRACTIONS = (
     ("weren't", "werent"),
 )
 
-# Polite / filler words that should not drive matching.
-_FILLERS = frozenset(
+_SINGULAR = {
+    "windows": "window",
+    "browsers": "browser",
+    "terminals": "terminal",
+    "workspaces": "workspace",
+    "spaces": "space",
+    "screens": "screen",
+    "managers": "manager",
+}
+
+_DEFAULT_FILLERS = frozenset(
     {
         "a",
         "an",
@@ -47,12 +56,7 @@ _FILLERS = frozenset(
         "i",
         "im",
         "you",
-        "can",
-        "could",
-        "would",
         "will",
-        "please",
-        "just",
         "that",
         "those",
         "these",
@@ -60,10 +64,6 @@ _FILLERS = frozenset(
         "for",
         "and",
         "or",
-        "want",
-        "wanna",
-        "need",
-        "like",
         "also",
         "again",
         "on",
@@ -82,66 +82,23 @@ _FILLERS = frozenset(
         "now",
         "then",
         "base",
-        "page",
         "about",
         "this",
         "do",
+        "wanna",
     }
 )
-
-_PRIMARY_VERBS = frozenset(
-    {
-        "open",
-        "launch",
-        "start",
-        "bring",
-        "show",
-        "close",
-        "kill",
-        "quit",
-        "lock",
-        "secure",
-        "toggle",
-        "scroll",
-        "click",
-        "copy",
-        "paste",
-        "stop",
-        "cancel",
-        "go",
-        "switch",
-        "move",
-        "create",
-        "make",
-    }
-)
-
-# Negation / anti-intent. Matching an action while these are present is refused.
-_NEGATIONS = frozenset(
-    {
-        "dont",
-        "not",
-        "never",
-        "no",
-        "stop",  # "stop opening…" — handled carefully with stop command
-        "unlock",
-        "without",
-    }
-)
-
-_SINGULAR = {
-    "windows": "window",
-    "browsers": "browser",
-    "terminals": "terminal",
-    "workspaces": "workspace",
-    "spaces": "space",
-    "screens": "screen",
-    "managers": "manager",
-}
 
 AUTO_SCORE = 0.82
 CONFIRM_SCORE = 0.72
 AMBIGUITY_MARGIN = 0.12
+
+VERB_W = 0.35
+NOUN_W = 0.55
+EXTRA_W = 0.10
+ALIAS_W = 1.0
+NUMBER_W = 0.15
+VERB_ONLY_BONUS = 0.20
 
 
 def normalize(text: str) -> str:
@@ -157,123 +114,170 @@ def _with_number_words(text: str) -> str:
     return " ".join(_WORD_NUMBERS.get(tok, tok) for tok in text.split())
 
 
-def _singularize(token: str) -> str:
-    return _SINGULAR.get(token, token)
+@dataclass(frozen=True)
+class Action:
+    id: str
+    action: str  # kind: exec/hypr/... (name kept for run_match compatibility)
+    args: tuple[str, ...] = ()
+    keys: tuple[str, ...] = ()
+    notify: str | None = None
+    number_slot: bool = False
+    require_verb: bool = True
+    require_noun: bool = True
+    # False for long-lived launches (apps); True for toggles/locks that should log failures
+    wait: bool = False
+    # Legacy fields unused by catalog matcher but kept for API stability
+    phrases: tuple[str, ...] = ()
+    verbs: tuple[str, ...] = ()
+    objects: tuple[str, ...] = ()
+    extras: tuple[str, ...] = ()
+    require_object: bool = False
 
 
-def _content_tokens(text: str, *, keep_negation: bool = False) -> list[str]:
+# Back-compat alias used by watch.py / tests
+Command = Action
+
+
+@dataclass(frozen=True)
+class LexEntry:
+    word: str
+    role: str
+    actions: tuple[str, ...] = ()
+    weight: float = 1.0
+
+
+@dataclass(frozen=True)
+class MatchResult:
+    command: Action
+    remainder: str = ""
+    phrase: str = ""
+    score: float = 1.0
+    kind: str = "keyword"
+    resolved_args: tuple[str, ...] = ()
+
+
+@dataclass
+class Catalog:
+    """Loaded once at process start; hot path only reads these dicts."""
+
+    actions: dict[str, Action] = field(default_factory=dict)
+    lexicon: dict[str, LexEntry] = field(default_factory=dict)
+    multi_words: tuple[str, ...] = ()
+    fillers: frozenset[str] = _DEFAULT_FILLERS
+    negations: frozenset[str] = frozenset()
+
+    def action_list(self) -> list[Action]:
+        return list(self.actions.values())
+
+
+def _as_tuple(value: object) -> tuple[str, ...]:
+    if not value:
+        return ()
+    if isinstance(value, str):
+        return (value,)
+    return tuple(str(v) for v in value)  # type: ignore[union-attr]
+
+
+def load_catalog(path: Path) -> Catalog:
+    """Load catalog dir (actions.yaml + lexicon.yaml) or a legacy commands.yaml."""
+    if path.is_dir():
+        return _load_catalog_dir(path)
+    if path.name == "commands.yaml" and (path.parent / "catalog").is_dir():
+        return _load_catalog_dir(path.parent / "catalog")
+    if path.name in {"actions.yaml", "lexicon.yaml"}:
+        return _load_catalog_dir(path.parent)
+    # Legacy single-file path: prefer sibling catalog/
+    sibling = path.parent / "catalog"
+    if sibling.is_dir():
+        return _load_catalog_dir(sibling)
+    raise FileNotFoundError(f"catalog not found at {path}")
+
+
+def _load_catalog_dir(catalog_dir: Path) -> Catalog:
+    actions_path = catalog_dir / "actions.yaml"
+    lexicon_path = catalog_dir / "lexicon.yaml"
+    if not actions_path.is_file() or not lexicon_path.is_file():
+        raise FileNotFoundError(f"expected actions.yaml and lexicon.yaml in {catalog_dir}")
+
+    actions_raw = yaml.safe_load(actions_path.read_text(encoding="utf-8")) or {}
+    lexicon_raw = yaml.safe_load(lexicon_path.read_text(encoding="utf-8")) or {}
+
+    actions: dict[str, Action] = {}
+    for item in actions_raw.get("actions") or []:
+        aid = str(item["id"])
+        actions[aid] = Action(
+            id=aid,
+            action=str(item.get("kind") or item.get("action")),
+            args=tuple(str(a) for a in item.get("args") or ()),
+            keys=tuple(str(k) for k in item.get("keys") or ()),
+            notify=item.get("notify"),
+            number_slot=bool(item.get("number_slot", False)),
+            require_verb=bool(item.get("require_verb", True)),
+            require_noun=bool(item.get("require_noun", True)),
+            require_object=bool(item.get("require_noun", True)),
+            wait=bool(item.get("wait", False)),
+        )
+
+    lexicon: dict[str, LexEntry] = {}
+    fillers = set(_DEFAULT_FILLERS)
+    negations: set[str] = set()
+    multi: list[str] = []
+
+    for item in lexicon_raw.get("lexicon") or []:
+        word = normalize(str(item["word"]))
+        role = str(item.get("role") or "noun")
+        raw_acts = _as_tuple(item.get("actions"))
+        if role in {"negation", "filler"}:
+            acts: tuple[str, ...] = ()
+        else:
+            acts = tuple(a for a in raw_acts if a in actions)
+        entry = LexEntry(word=word, role=role, actions=acts, weight=float(item.get("weight", 1.0)))
+        lexicon[word] = entry
+        if " " in word:
+            multi.append(word)
+        if role == "filler":
+            fillers.add(word)
+        elif role == "negation":
+            negations.add(word)
+
+    multi.sort(key=len, reverse=True)
+    return Catalog(
+        actions=actions,
+        lexicon=lexicon,
+        multi_words=tuple(multi),
+        fillers=frozenset(fillers),
+        negations=frozenset(negations),
+    )
+
+
+# Deprecated name used by CLI
+def load_commands(path: Path) -> Catalog:
+    return load_catalog(path)
+
+
+def find_command_by_id(catalog: Catalog | list[Action], cmd_id: str) -> Action | None:
+    if isinstance(catalog, Catalog):
+        return catalog.actions.get(cmd_id)
+    for cmd in catalog:
+        if cmd.id == cmd_id:
+            return cmd
+    return None
+
+
+def _tokenize(text: str, fillers: frozenset[str]) -> list[str]:
     tokens: list[str] = []
     for tok in text.split():
         tok = _WORD_NUMBERS.get(tok, tok)
-        tok = _singularize(tok)
-        if tok in _FILLERS and not (keep_negation and tok in _NEGATIONS):
+        tok = _SINGULAR.get(tok, tok)
+        if tok in fillers:
             continue
-        if tok in _NEGATIONS and not keep_negation:
-            # Still record negation via separate helper; drop from content
-            # unless caller asked to keep it.
+        if tok.isdigit() and 1 <= int(tok) <= 9:
+            tokens.append(tok)
             continue
         if len(tok) <= 1:
             continue
         tokens.append(tok)
     return tokens
-
-
-def _negation_tokens(text: str) -> set[str]:
-    found: set[str] = set()
-    for tok in text.split():
-        tok = _WORD_NUMBERS.get(tok, tok)
-        tok = _singularize(tok)
-        if tok in _NEGATIONS:
-            found.add(tok)
-    return found
-
-
-@dataclass(frozen=True)
-class Command:
-    phrases: tuple[str, ...]
-    action: str
-    args: tuple[str, ...] = ()
-    keys: tuple[str, ...] = ()
-    notify: str | None = None
-    id: str = ""
-    verbs: tuple[str, ...] = ()
-    objects: tuple[str, ...] = ()
-    extras: tuple[str, ...] = ()
-    require_object: bool = False
-    require_verb: bool = False
-    number_slot: bool = False
-
-
-@dataclass(frozen=True)
-class MatchResult:
-    command: Command
-    remainder: str = ""
-    phrase: str = ""
-    score: float = 1.0
-    kind: str = "exact"
-    resolved_args: tuple[str, ...] = ()
-
-
-def _as_str_tuple(value: object) -> tuple[str, ...]:
-    if not value:
-        return ()
-    if isinstance(value, str):
-        return (normalize(value),)
-    return tuple(normalize(str(v)) for v in value)  # type: ignore[union-attr]
-
-
-def load_commands(path: Path) -> list[Command]:
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    raw = data.get("commands") or []
-    commands: list[Command] = []
-    for item in raw:
-        phrases = _as_str_tuple(item.get("phrases") or ())
-        verbs = _as_str_tuple(item.get("verbs") or ())
-        objects = _as_str_tuple(item.get("objects") or ())
-        extras = _as_str_tuple(item.get("extras") or ())
-        cmd_id = str(item.get("id") or (phrases[0] if phrases else item.get("action", "")))
-        require_object = bool(item.get("require_object", bool(objects)))
-        require_verb = bool(item.get("require_verb", bool(verbs)))
-        commands.append(
-            Command(
-                phrases=phrases,
-                action=str(item["action"]),
-                args=tuple(str(a) for a in item.get("args") or ()),
-                keys=tuple(str(k) for k in item.get("keys") or ()),
-                notify=item.get("notify"),
-                id=cmd_id,
-                verbs=verbs,
-                objects=objects,
-                extras=extras,
-                require_object=require_object,
-                require_verb=require_verb,
-                number_slot=bool(item.get("number_slot", False)),
-            )
-        )
-    return commands
-
-
-def _all_verbs(commands: list[Command]) -> set[str]:
-    verbs: set[str] = set()
-    for cmd in commands:
-        verbs.update(cmd.verbs)
-    return verbs
-
-
-def _phrase_in_text(phrase: str, text: str) -> bool:
-    if not phrase:
-        return False
-    if " " in phrase:
-        return f" {phrase} " in f" {text} "
-    return phrase in text.split()
-
-
-def _remove_phrase(text: str, phrase: str) -> str:
-    padded = f" {text} "
-    target = f" {phrase} "
-    if target not in padded:
-        return text
-    return _SPACE_RE.sub(" ", padded.replace(target, " ", 1)).strip()
 
 
 def _extract_number(tokens: list[str]) -> str | None:
@@ -283,281 +287,264 @@ def _extract_number(tokens: list[str]) -> str | None:
     return None
 
 
-def _hits(needles: tuple[str, ...], token_set: set[str], text: str) -> list[str]:
-    found: list[str] = []
-    for needle in needles:
-        if " " in needle:
-            if _phrase_in_text(needle, text):
-                found.append(needle)
-        elif needle in token_set:
-            found.append(needle)
-    return found
-
-
-def _is_negated(normalized: str, cmd: Command) -> bool:
-    neg = _negation_tokens(normalized)
-    if not neg:
-        return False
-    # "never mind" / stop command is intentional, not negation of another action.
-    if cmd.action == "notify" and cmd.id == "stop":
-        return False
-    if "unlock" in neg and "lock" in cmd.verbs:
-        return True
-    # "dont" / "not" / "never" near any actionable command
-    if neg & {"dont", "not", "never", "without"}:
-        return True
-    return False
-
-
-def _keyword_score(
+def _consume_multiwords(
     tokens: list[str],
-    cmd: Command,
-    known_verbs: set[str],
-) -> tuple[float, tuple[str, ...]]:
-    """Return (score, resolved_args)."""
-    if cmd.action == "type_prefix":
-        return 0.0, ()
-    if not cmd.verbs and not cmd.objects and not cmd.number_slot:
-        return 0.0, ()
-
-    token_set = set(tokens)
-    text = " ".join(tokens)
-    resolved: tuple[str, ...] = ()
-
-    verb_hits = _hits(cmd.verbs, token_set, text)
-    object_hits = _hits(cmd.objects, token_set, text)
-    extra_hits = _hits(cmd.extras, token_set, text)
-
-    number: str | None = None
-    if cmd.number_slot:
-        number = _extract_number(tokens)
-        if number is None:
-            return 0.0, ()
-        # Numbered workspace/space must mention workspace/space (or verb go/switch/move)
-        place = bool(object_hits) or bool({"workspace", "space"} & token_set)
-        if not place and not verb_hits:
-            return 0.0, ()
-        if not object_hits and place:
-            object_hits = ["workspace"]
-        resolved = tuple(a.replace("$n", number) for a in cmd.args)
-
-    if cmd.require_object and not object_hits and not (cmd.number_slot and number):
-        return 0.0, ()
-    if cmd.require_verb and not verb_hits:
-        return 0.0, ()
-
-    speech_verbs = token_set & known_verbs
-    foreign_verbs = speech_verbs - set(cmd.verbs)
-    foreign_primary = foreign_verbs & _PRIMARY_VERBS
-    if foreign_primary and not (set(verb_hits) & _PRIMARY_VERBS):
-        return 0.0, ()
-    if foreign_verbs and not verb_hits:
-        return 0.0, ()
-
-    score = 0.0
-    if object_hits:
-        score += 0.55
-        score += min(0.10, 0.02 * max(len(o.split()) for o in object_hits))
-    if verb_hits:
-        score += 0.35
-        if not cmd.require_object:
-            score += 0.20
-    if cmd.number_slot and number:
-        score += 0.15
-    if extra_hits:
-        score += min(0.10, 0.05 * len(extra_hits))
-
-    used: set[str] = set()
-    for group in (verb_hits, object_hits, extra_hits):
-        for item in group:
-            used.update(item.split())
-    if number:
-        used.add(number)
-    leftovers = [t for t in tokens if t not in used and t not in set(cmd.verbs)]
-    # Competing primary verbs left over → compound command
-    leftover_primary = set(leftovers) & _PRIMARY_VERBS
-    if leftover_primary:
-        return 0.0, ()
-    # Unexplained content nouns ("open web page about terminals") → refuse
-    if leftovers:
-        return 0.0, ()
-
-    return max(0.0, min(1.0, score)), resolved
-
-
-def _best_keyword_match(
-    candidates: list[str],
-    commands: list[Command],
-    *,
-    min_score: float,
-) -> MatchResult | None:
-    known_verbs = _all_verbs(commands)
-    scored: list[MatchResult] = []
-
-    for candidate in candidates:
-        if any(_is_negated(candidate, cmd) for cmd in commands if cmd.id != "stop"):
-            # If negation present, only allow explicit stop phrases via exact/contained path.
-            neg = _negation_tokens(candidate)
-            if neg & {"dont", "not", "never", "unlock", "without"}:
-                return None
-
-        tokens = _content_tokens(candidate)
-        if not tokens:
-            continue
-        for cmd in commands:
-            if _is_negated(candidate, cmd):
+    multi_words: tuple[str, ...],
+    lexicon: dict[str, LexEntry],
+) -> tuple[list[str], list[LexEntry]]:
+    """Greedy longest-match multi-word lexicon hits; returns leftover tokens + hits."""
+    hits: list[LexEntry] = []
+    i = 0
+    n = len(tokens)
+    while i < n:
+        matched = False
+        for phrase in multi_words:
+            parts = phrase.split()
+            plen = len(parts)
+            if plen < 2 or i + plen > n:
                 continue
-            score, resolved = _keyword_score(tokens, cmd, known_verbs)
-            if score <= 0:
-                continue
-            label = cmd.phrases[0] if cmd.phrases else cmd.id
-            scored.append(
-                MatchResult(
-                    command=cmd,
-                    remainder="",
-                    phrase=label,
-                    score=score,
-                    kind="keyword",
-                    resolved_args=resolved,
-                )
+            if tokens[i : i + plen] == parts:
+                entry = lexicon.get(phrase)
+                if entry is not None:
+                    hits.append(entry)
+                    i += plen
+                    matched = True
+                    break
+        if not matched:
+            hits.append(LexEntry(word=tokens[i], role="pending"))
+            i += 1
+    # pending placeholders resolved by caller via single-word lexicon
+    resolved: list[LexEntry] = []
+    leftovers: list[str] = []
+    for h in hits:
+        if h.role == "pending":
+            leftovers.append(h.word)
+        else:
+            resolved.append(h)
+    return leftovers, resolved
+
+
+def match_command(text: str, catalog: Catalog | list[Action]) -> MatchResult | None:
+    if not isinstance(catalog, Catalog):
+        raise TypeError("match_command expects a Catalog (load_catalog); list form is no longer supported")
+
+    normalized = normalize(text)
+    if not normalized:
+        return None
+
+    # Prefer number-expanded form for workspace digits
+    candidate = _with_number_words(normalized)
+
+    # Exact alias full-string hit (never mind, voice status, …)
+    alias = catalog.lexicon.get(candidate)
+    if alias is not None and alias.role == "alias" and alias.actions:
+        action = catalog.actions.get(alias.actions[0])
+        if action is not None:
+            resolved = _resolve_args(action, candidate)
+            return MatchResult(
+                command=action,
+                phrase=candidate,
+                score=1.0,
+                kind="exact",
+                resolved_args=resolved,
             )
+
+    # Negation (after alias so "never mind" works)
+    tokens_all = candidate.split()
+    if any(tok in catalog.negations for tok in tokens_all):
+        # allow stop words alone
+        if candidate in {"stop", "cancel"}:
+            stop = catalog.actions.get("stop")
+            if stop:
+                return MatchResult(command=stop, phrase=candidate, score=1.0, kind="exact")
+        return None
+
+    tokens = _tokenize(candidate, catalog.fillers)
+    if not tokens:
+        return None
+
+    leftover, multi_hits = _consume_multiwords(tokens, catalog.multi_words, catalog.lexicon)
+    entries: list[LexEntry] = list(multi_hits)
+    unexplained: list[str] = []
+    for tok in leftover:
+        if tok.isdigit() and 1 <= int(tok) <= 9:
+            continue  # number slot — not lexicon noise
+        entry = catalog.lexicon.get(tok)
+        if entry is not None:
+            entries.append(entry)
+        else:
+            unexplained.append(tok)
+
+    if not entries and not unexplained:
+        return None
+
+    # type_prefix: "type hello world"
+    if tokens and tokens[0] == "type":
+        action = catalog.actions.get("type_text")
+        if action is not None:
+            rem = " ".join(tokens[1:])
+            return MatchResult(
+                command=action,
+                remainder=rem,
+                phrase="type",
+                score=1.0,
+                kind="prefix",
+            )
+
+    # Accumulate role hits per action id
+    verb_hits: dict[str, float] = {}
+    noun_hits: dict[str, float] = {}
+    extra_hits: dict[str, float] = {}
+    alias_hits: dict[str, float] = {}
+
+    for entry in entries:
+        if entry.role in {"filler", "negation"}:
+            continue
+        if not entry.actions:
+            if entry.role not in {"filler", "negation"}:
+                unexplained.append(entry.word)
+            continue
+        bucket = {
+            "verb": verb_hits,
+            "noun": noun_hits,
+            "extra": extra_hits,
+            "alias": alias_hits,
+        }.get(entry.role)
+        if bucket is None:
+            unexplained.append(entry.word)
+            continue
+        for aid in entry.actions:
+            bucket[aid] = bucket.get(aid, 0.0) + entry.weight
+
+    if unexplained:
+        # ASR often prepends junk ("Double night light"). If a multi-word
+        # lexicon phrase already matched, treat leftover unknowns as noise.
+        if not multi_hits:
+            return None
+
+    number = _extract_number(tokens)
+    scored: list[MatchResult] = []
+    primary_foreign = frozenset(
+        {
+            "close",
+            "kill",
+            "quit",
+            "lock",
+            "secure",
+            "open",
+            "launch",
+            "start",
+            "scroll",
+            "click",
+            "copy",
+            "paste",
+        }
+    )
+    spoken_verbs = {e.word for e in entries if e.role == "verb"}
+
+    candidate_ids = set(verb_hits) | set(noun_hits) | set(extra_hits) | set(alias_hits)
+    for aid in candidate_ids:
+        action = catalog.actions.get(aid)
+        if action is None:
+            continue
+
+        # e.g. "close workspace one" must not switch workspace
+        blocked = False
+        for vword in spoken_verbs:
+            if vword not in primary_foreign:
+                continue
+            vent = catalog.lexicon.get(vword)
+            if vent is None:
+                continue
+            if aid not in vent.actions:
+                blocked = True
+                break
+        if blocked:
+            continue
+
+        v = verb_hits.get(aid, 0.0)
+        n = noun_hits.get(aid, 0.0)
+        e = extra_hits.get(aid, 0.0)
+        a = alias_hits.get(aid, 0.0)
+
+        if a > 0 and not v and not n:
+            score = ALIAS_W
+            kind = "exact"
+        else:
+            if action.require_verb and v <= 0:
+                continue
+            if action.require_noun and n <= 0:
+                continue
+            if action.number_slot and number is None:
+                continue
+            if not action.number_slot and number is not None and aid == "workspace_n":
+                continue
+
+            score = v * VERB_W + n * NOUN_W + e * EXTRA_W
+            if action.number_slot and number is not None and n > 0:
+                score = max(score, AUTO_SCORE)
+            elif not action.require_noun and v > 0:
+                # click/copy/paste/stop — refuse if another action's noun is present
+                if any(other != aid for other in noun_hits):
+                    continue
+                score = max(score, AUTO_SCORE)
+            elif not action.require_verb and n > 0:
+                score = max(score, AUTO_SCORE)
+            elif action.number_slot and number is not None:
+                score += NUMBER_W
+            kind = "keyword"
+
+        if score <= 0:
+            continue
+
+        resolved = _resolve_args(action, candidate, number=number)
+        if action.number_slot and not resolved:
+            continue
+
+        scored.append(
+            MatchResult(
+                command=action,
+                phrase=action.id,
+                score=min(1.0, score),
+                kind=kind,
+                resolved_args=resolved,
+            )
+        )
 
     if not scored:
         return None
 
     scored.sort(key=lambda r: r.score, reverse=True)
     best = scored[0]
-    if best.score < min_score:
+    if best.score < CONFIRM_SCORE and best.kind != "exact":
         return None
-    # Ambiguous: two different intents close in score
+
     rivals = [r for r in scored[1:] if r.command.id != best.command.id]
-    if rivals and (best.score - rivals[0].score) < AMBIGUITY_MARGIN and rivals[0].score >= min_score:
+    if rivals and (best.score - rivals[0].score) < AMBIGUITY_MARGIN and rivals[0].score >= CONFIRM_SCORE:
         return None
+
+    # Compound: verb for one family + noun for another both strong
+    if len(scored) >= 2 and scored[0].score >= CONFIRM_SCORE and scored[1].score >= CONFIRM_SCORE:
+        ids = {scored[0].command.id, scored[1].command.id}
+        if ids == {"open_terminal", "open_browser"} or (
+            "close_window" in ids and any(x.startswith("open_") for x in ids)
+        ):
+            return None
+
     return best
 
 
-def _resolve_args(cmd: Command, text: str) -> tuple[str, ...]:
-    if not cmd.number_slot:
+def _resolve_args(action: Action, text: str, number: str | None = None) -> tuple[str, ...]:
+    if not action.number_slot:
         return ()
-    number = _extract_number(_with_number_words(normalize(text)).split())
+    if number is None:
+        number = _extract_number(_with_number_words(normalize(text)).split())
     if number is None:
         return ()
-    return tuple(a.replace("$n", number) for a in cmd.args)
-
-
-def match_command(text: str, commands: list[Command]) -> MatchResult | None:
-    """Return best match: exact → prefix → tight contained → keyword score."""
-    normalized = normalize(text)
-    if not normalized:
-        return None
-
-    candidates = [normalized]
-    alt = _with_number_words(normalized)
-    if alt != normalized:
-        candidates.append(alt)
-
-    # Exact phrase
-    best: MatchResult | None = None
-    best_len = -1
-    for candidate in candidates:
-        for cmd in commands:
-            if _is_negated(candidate, cmd):
-                continue
-            for phrase in cmd.phrases:
-                if candidate == phrase and len(phrase) > best_len:
-                    resolved = _resolve_args(cmd, candidate)
-                    if cmd.number_slot and not resolved:
-                        continue
-                    best = MatchResult(
-                        command=cmd,
-                        phrase=phrase,
-                        score=1.0,
-                        kind="exact",
-                        resolved_args=resolved,
-                    )
-                    best_len = len(phrase)
-    if best is not None:
-        return best
-
-    # type_prefix
-    for candidate in candidates:
-        for cmd in commands:
-            if cmd.action != "type_prefix":
-                continue
-            for phrase in cmd.phrases:
-                if candidate.startswith(phrase + " ") and len(phrase) > best_len:
-                    rem = candidate[len(phrase) :].strip()
-                    best = MatchResult(
-                        command=cmd,
-                        remainder=rem,
-                        phrase=phrase,
-                        score=1.0,
-                        kind="prefix",
-                    )
-                    best_len = len(phrase)
-    if best is not None:
-        return best
-
-    # Contained phrase only when leftovers are empty (no compound / extra nouns)
-    contained: list[MatchResult] = []
-    for candidate in candidates:
-        neg = _negation_tokens(candidate)
-        if neg & {"dont", "not", "never", "unlock", "without"}:
-            continue
-        for cmd in commands:
-            if cmd.action == "type_prefix" or _is_negated(candidate, cmd):
-                continue
-            for phrase in cmd.phrases:
-                if len(phrase) < 4:
-                    continue
-                if not _phrase_in_text(phrase, candidate):
-                    continue
-                leftover = _content_tokens(_remove_phrase(candidate, phrase))
-                # Verbs that belong to this command are fine leftovers ("move to space 3")
-                leftover = [t for t in leftover if t not in cmd.verbs]
-                leftover_primary = set(leftover) & _PRIMARY_VERBS
-                if leftover_primary:
-                    continue
-                allowed = set()
-                for item in cmd.extras:
-                    allowed.update(item.split())
-                leftover = [t for t in leftover if t not in allowed]
-                if leftover:
-                    continue
-                resolved = _resolve_args(cmd, candidate if not cmd.number_slot else phrase)
-                if cmd.number_slot:
-                    resolved = _resolve_args(cmd, phrase) or _resolve_args(cmd, candidate)
-                    if not resolved:
-                        continue
-                contained.append(
-                    MatchResult(
-                        command=cmd,
-                        phrase=phrase,
-                        score=0.95,
-                        kind="contained",
-                        resolved_args=resolved,
-                    )
-                )
-
-    if contained:
-        contained.sort(key=lambda r: (len(r.phrase), r.score), reverse=True)
-        top = contained[0]
-        rivals = [r for r in contained[1:] if r.command.id != top.command.id]
-        if rivals and len(rivals[0].phrase) == len(top.phrase):
-            return None
-        return top
-
-    return _best_keyword_match(candidates, commands, min_score=CONFIRM_SCORE)
+    return tuple(a.replace("$n", number) for a in action.args)
 
 
 def should_auto_run(result: MatchResult) -> bool:
-    if result.kind in {"exact", "contained", "prefix", "confirmed"}:
+    if result.kind in {"exact", "prefix", "confirmed"}:
         return True
     return result.score >= AUTO_SCORE
-
-
-def find_command_by_id(commands: list[Command], cmd_id: str) -> Command | None:
-    for cmd in commands:
-        if cmd.id == cmd_id:
-            return cmd
-    return None

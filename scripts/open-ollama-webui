@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Start host Ollama (if needed) + Open WebUI container, then focus the UI.
+set -euo pipefail
+
+if command -v systemctl >/dev/null && ! systemctl is-active --quiet ollama; then
+  # Prefer non-interactive; ignore failure if password would be required.
+  systemctl start ollama 2>/dev/null || sudo -n systemctl start ollama 2>/dev/null || true
+fi
+
+docker_bin() {
+  if docker info >/dev/null 2>&1; then
+    echo docker
+  elif sudo -n docker info >/dev/null 2>&1; then
+    echo "sudo -n docker"
+  else
+    echo ""
+  fi
+}
+
+D=$(docker_bin)
+if [[ -n "$D" ]]; then
+  # shellcheck disable=SC2086
+  if ! $D ps --format '{{.Names}}' 2>/dev/null | grep -qx open-webui; then
+    if $D ps -a --format '{{.Names}}' 2>/dev/null | grep -qx open-webui; then
+      $D start open-webui >/dev/null
+    else
+      $D run -d \
+        --network=host \
+        -e PORT=3000 \
+        -e OLLAMA_BASE_URL=http://127.0.0.1:11434 \
+        -v open-webui:/app/backend/data \
+        --name open-webui \
+        --restart always \
+        ghcr.io/open-webui/open-webui:main >/dev/null
+    fi
+  fi
+fi
+
+# Give the UI a moment if it was just started
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  curl -fsS -m 1 http://127.0.0.1:3000/ >/dev/null 2>&1 && break
+  sleep 0.5
+done
+
+if command -v omarchy-launch-or-focus-webapp >/dev/null; then
+  exec omarchy-launch-or-focus-webapp "Ollama WebUI" "http://127.0.0.1:3000"
+fi
+if command -v xdg-open >/dev/null; then
+  exec xdg-open "http://127.0.0.1:3000"
+fi
+exit 0
