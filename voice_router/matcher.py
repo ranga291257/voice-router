@@ -467,7 +467,9 @@ def match_command(text: str, catalog: Catalog | list[Action]) -> MatchResult | N
         e = extra_hits.get(aid, 0.0)
         a = alias_hits.get(aid, 0.0)
 
-        if a > 0 and not v and not n:
+        # Alias hit wins even if same-action verb/noun words also appear
+        # ("open ollama" alias + "web ui" noun → still open_ollama_webui).
+        if a > 0:
             score = ALIAS_W
             kind = "exact"
         else:
